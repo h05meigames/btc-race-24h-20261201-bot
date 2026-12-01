@@ -43,8 +43,12 @@
 //
 // Fills: an order decided on a batch fills at the next bar's open, so every
 // decision here uses only closes the harness has already sent (no lookahead).
-// The bot never reads the clock, the environment or Math.random, so two runs
-// of the same window produce the same orders.
+// Because a fill needs the next bar's open, the bot emits no order on the
+// final bar of the 1,440-bar window — there is nothing left to fill against,
+// and an order there is just rejected (the dev replay showed 1 rejected
+// order, almost certainly exactly that). The bot never reads the clock, the
+// environment or Math.random, so two runs of the same window produce the
+// same orders.
 
 import { runBars, type BarsState, type OrderInput } from './vendor/makefun-bars.ts';
 
@@ -56,6 +60,13 @@ const MAX_SLIPPAGE_BPS = 10_000;
 const DRIFT_BPS = 40;
 /** Lookback for the drift measurement, in bars (30 minutes). */
 const DRIFT_BARS = 30;
+/**
+ * Bars in the competition window (1,440 one-minute bars = 24 hours).
+ * The bot uses this only for the fill guard below: an order decided on
+ * the final bar has no next bar to fill against, so nothing is emitted
+ * on the last batch (batch.seq === TOTAL_BARS - 1).
+ */
+const TOTAL_BARS = 1440;
 /**
  * Confirmation: the 30-bar drift must still clear at least half the entry
  * level after removing the single largest one-bar move inside the window.
@@ -114,6 +125,18 @@ await runBars({
     const held = state.positions.get(SYMBOL);
     const holding = held !== undefined && held.qty > 0n;
     const orders: OrderInput[] = [];
+
+    // Fill guard: an order decided on a batch fills at the next bar's
+    // open, so an order emitted on the final bar has no bar left to
+    // fill against and is rejected. The dev replay showed 1 rejected
+    // order, almost certainly the entry decided on the last bar, so the
+    // bot emits no order at all on the last batch — buy or sell.
+    // (A sell skipped here just leaves the position open at window end,
+    // which is the same outcome as a sell that can never fill.)
+    if (batch.seq >= TOTAL_BARS - 1) {
+      hadPosition = holding;
+      return [];
+    }
 
     if (holding) {
       // A position that was not there on the previous batch has just been
